@@ -1,33 +1,34 @@
-# Taller Práctico: Simulación EC2 Real en Local (LocalStack + Docker AL2 + User Data + SSH / PuTTY)
+# Hands-On Lab: Local AWS EC2 Simulation (LocalStack + Docker Amazon Linux 2 + User Data + SSH / PuTTY)
 
-## Objetivo
-Simular el flujo completo de AWS EC2 sin gastar créditos reales:
-1. Registrar la infraestructura de API (Key Pair, Security Group e Instancia) en LocalStack.
-2. Levantar una máquina Amazon Linux 2 real con Docker ejecutando el script `user-data.sh` (servidor web Apache `httpd`).
-3. Conectarse por SSH tanto desde PowerShell (`.pem`) como desde PuTTY (`.ppk`) y validar el servidor web.
+## Overview & Objectives
+This lab documents a complete, locally executed simulation of an AWS EC2 deployment workflow without incurring cloud costs. Throughout this exercise, the following infrastructure and access workflows were provisioned, validated, and cleaned up:
+1. **API Infrastructure Provisioning:** Created an EC2 Key Pair, Security Group, and Instance registration via the LocalStack AWS API (`awslocal`).
+2. **Compute & Bootstrap Automation:** Deployed a real Amazon Linux 2 Docker container executing a custom `user-data.sh` bootstrap script to install and start an Apache HTTP server (`httpd`).
+3. **Dual-Client SSH Access & Verification:** Validated passwordless SSH authentication using both Windows OpenSSH (`.pem`) and PuTTY (`.ppk`), followed by complete environment teardown.
 
-## Prerrequisitos
-- Docker Desktop arrancado en Windows.
-- LocalStack arrancado (`docker compose up -d` o `localstack start -d`) y CLI `awslocal` operativo.
-- PuTTY y PuTTYgen instalados en Windows.
+## Environment & Prerequisites
+- **Host OS:** Windows 11 with PowerShell 5.1
+- **Container Engine:** Docker Desktop running locally
+- **Cloud Emulator:** LocalStack running via Docker Compose (`http://127.0.0.1:4566`) with `awslocal` CLI configured
+- **SSH Tooling:** Windows OpenSSH Client (`ssh`, `ssh-keygen`) and PuTTY / PuTTYgen
 
 ---
 
-## Paso 1: Preparar la carpeta de trabajo y generar las claves en LocalStack
+## Step 1: Workspace Initialization & Key Pair Generation
 
-Abre PowerShell, crea una carpeta limpia para el laboratorio y genera el par de claves `.pem` desde LocalStack:
+A clean local working directory was created and the `EC2Tutorial` RSA key pair was generated through LocalStack:
 
 ```powershell
-# 1. Crear carpeta de laboratorio y entrar en ella
+# 1. Create and enter the lab working directory
 mkdir C:\aws-labs\ec2-lab -Force
 cd C:\aws-labs\ec2-lab
 
-# 2. Crear el Key Pair en LocalStack y guardar la clave privada (.pem)
+# 2. Generate the EC2 Key Pair in LocalStack and export the private key (.pem)
 awslocal ec2 create-key-pair --key-name EC2Tutorial --query 'KeyMaterial' --output text | Out-File -Encoding ascii -FilePath EC2Tutorial.pem
 ```
 
-### Troubleshooting Paso 1: Permisos del `.pem` y codificación UTF-8 del `.pub`
-Al ejecutar `ssh-keygen -y -f EC2Tutorial.pem`, OpenSSH rechaza leer la clave privada porque en Windows hereda permisos de lectura de `BUILTIN\Usuarios`:
+### Troubleshooting: Private Key Permissions & Public Key Encoding
+When extracting the public key with `ssh-keygen -y`, Windows OpenSSH rejected `EC2Tutorial.pem` due to inherited read permissions for `BUILTIN\Usuarios`:
 
 ```text
 Bad permissions. Try removing permissions for user: BUILTIN\Usuarios (S-1-5-32-545) on file C:/aws-labs/ec2-lab/EC2Tutorial.pem.
@@ -36,36 +37,38 @@ Permissions for 'EC2Tutorial.pem' are too open.
 Load key "EC2Tutorial.pem": bad permissions
 ```
 
-**Solución:** Restringe el acceso del `.pem` exclusivamente a tu usuario (equivalente a `chmod 400`) y exporta la clave pública en ASCII/UTF-8 limpio (evitando el formato UTF-16 por defecto de `>` en PowerShell 5.1, que provoca que `sshd` ignore `authorized_keys` y pida contraseña):
+Additionally, standard PowerShell redirection (`>`) defaults to UTF-16 LE with BOM, which causes Linux `sshd` to ignore `authorized_keys`.
+
+**Resolution:** Permission inheritance was stripped from `EC2Tutorial.pem` (equivalent to `chmod 400`), and the `.pub` key was exported in clean ASCII encoding:
 
 ```powershell
-# 1. Restringir permisos de la clave privada a tu usuario actual
+# 1. Restrict private key read access exclusively to the current Windows user
 icacls EC2Tutorial.pem /inheritance:r /grant:r "$($env:USERNAME):(R)"
 
-# 2. Extraer la clave pública (.pub) en codificación limpia sin BOM
+# 2. Extract the public key (.pub) in clean ASCII without BOM
 (ssh-keygen -y -f EC2Tutorial.pem) | Set-Content -Encoding Ascii -Path EC2Tutorial.pub
 ```
 
-* **Verificación:** Ejecuta `ls EC2Tutorial.*` y `Get-Content .\EC2Tutorial.pub` para confirmar que ambos archivos existen (> 0 KB) y que el `.pub` comienza directamente por `ssh-rsa AAAAB3...`.
+**Verification:** `ls EC2Tutorial.*` confirmed both `EC2Tutorial.pem` (1,704 bytes) and `EC2Tutorial.pub` (766 bytes) were valid and non-empty.
 
 ---
 
-## Paso 2: Crear el Security Group y registrar la instancia en LocalStack
+## Step 2: Security Group & EC2 Instance Registration in LocalStack
 
-Simulamos la creación del firewall (puertos `22` SSH y `80` HTTP) y el registro de la instancia en la API de AWS. *(Nota: En PowerShell 5.1, ejecuta estos comandos de uno en uno para evitar que el pegado multilínea desordene las líneas).*
+A Security Group (`launch-wizard-1`) was created with ingress rules allowing inbound TCP traffic on ports `22` (SSH) and `80` (HTTP). *(Note: Commands were executed sequentially to prevent Windows PowerShell 5.1 multiline paste reordering).*
 
 ```powershell
-# 1. Crear Security Group
+# 1. Create Security Group
 $sgId = awslocal ec2 create-security-group --group-name launch-wizard-1 --description "Allow SSH and HTTP" --query 'GroupId' --output text
 
-# 2. Abrir puerto 22 (SSH)
+# 2. Authorize inbound SSH (Port 22)
 awslocal ec2 authorize-security-group-ingress --group-id $sgId --protocol tcp --port 22 --cidr 0.0.0.0/0
 
-# 3. Abrir puerto 80 (HTTP)
+# 3. Authorize inbound HTTP (Port 80)
 awslocal ec2 authorize-security-group-ingress --group-id $sgId --protocol tcp --port 80 --cidr 0.0.0.0/0
 ```
 
-**Salida esperada al autorizar las reglas:**
+**Execution Output:**
 ```json
 {
     "Return": true,
@@ -77,26 +80,42 @@ awslocal ec2 authorize-security-group-ingress --group-id $sgId --protocol tcp --
             "IpProtocol": "tcp",
             "FromPort": 22,
             "ToPort": 22,
-            "CidrIpv4": "0.0.0.0/0"
+            "CidrIpv4": "0.0.0.0/0",
+            "SecurityGroupRuleArn": "arn:aws:ec2:us-east-1:000000000000:security-group-rule/sgr-a4dbbecbc8a142772"
+        }
+    ]
+}
+{
+    "Return": true,
+    "SecurityGroupRules": [
+        {
+            "SecurityGroupRuleId": "sgr-9a298779ac44308dd",
+            "GroupId": "sg-efeee42156dc4d446",
+            "IsEgress": false,
+            "IpProtocol": "tcp",
+            "FromPort": 80,
+            "ToPort": 80,
+            "CidrIpv4": "0.0.0.0/0",
+            "SecurityGroupRuleArn": "arn:aws:ec2:us-east-1:000000000000:security-group-rule/sgr-9a298779ac44308dd"
         }
     ]
 }
 ```
 
-Ahora creamos el script `user-data.sh` en formato Unix (**LF**) incluyendo el paquete `hostname` (no viene preinstalado en la imagen mínima `amazonlinux:2`) y registramos la instancia en LocalStack:
+Next, `user-data.sh` was written with Unix line endings (**LF**) including the `hostname` package (omitted in the minimal `amazonlinux:2` base image) and `/usr/sbin/httpd` invoked directly without `systemd`. The EC2 instance was then registered in LocalStack:
 
 ```powershell
-# 4. Crear user-data.sh adaptado para Docker (sin systemd y con saltos de línea LF)
+# 4. Generate user-data.sh with Unix LF line endings
 [System.IO.File]::WriteAllText("$PWD\user-data.sh", "#!/bin/bash`nyum update -y`nyum install -y httpd hostname`necho `"<h1>Hello World from `$(hostname -f)</h1>`" > /var/www/html/index.html`n/usr/sbin/httpd`n")
 
-# 5. Registrar la instancia EC2 en LocalStack
+# 5. Register the EC2 instance in LocalStack
 $instanceId = awslocal ec2 run-instances --image-id ami-0c55b159cbfafe1f0 --instance-type t2.micro --key-name EC2Tutorial --security-group-ids $sgId --user-data file://user-data.sh --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=MyFirstInstance}]' --query 'Instances[0].InstanceId' --output text
 
-# 6. Comprobar estado y metadatos en LocalStack
+# 6. Verify instance state and assigned IP metadata
 awslocal ec2 describe-instances --instance-ids $instanceId --query 'Reservations[0].Instances[0].{ID:InstanceId,State:State.Name,PublicIP:PublicIpAddress,PrivateIP:PrivateIpAddress}' --output table
 ```
 
-**Salida de `describe-instances`:**
+**Execution Output:**
 ```text
 ----------------------------------------------------------------------
 |                          DescribeInstances                         |
@@ -107,13 +126,11 @@ awslocal ec2 describe-instances --instance-ids $instanceId --query 'Reservations
 +---------------------+-----------------+-----------------+----------+
 ```
 
-* **Verificación:** La tabla muestra el `ID` (`i-...`), el estado `running` y sus IPs simuladas.
-
 ---
 
-## Paso 3: Levantar la instancia real Amazon Linux 2 en Docker
+## Step 3: Deploying the Amazon Linux 2 Compute Container
 
-Arrancamos un contenedor oficial `amazonlinux:2` mapeando los puertos `2222 -> 22` (SSH) y `8080 -> 80` (HTTP), creando el usuario `ec2-user` con permisos `sudo`, inyectando la clave pública y ejecutando `user-data.sh` al arranque:
+An `amazonlinux:2` container was launched with host port mappings `2222 -> 22` (SSH) and `8080 -> 80` (HTTP), provisioning `ec2-user` with passwordless `sudo`, injecting `EC2Tutorial.pub` into `authorized_keys`, executing `user-data.sh`, and starting the SSH daemon in the foreground:
 
 ```powershell
 docker run -d --name sim-ec2-al2 -p 2222:22 -p 8080:80 `
@@ -134,21 +151,24 @@ docker run -d --name sim-ec2-al2 -p 2222:22 -p 8080:80 `
   "
 ```
 
-* **Verificación:**
-  1. Espera ~20 segundos a que terminen `yum update` y `yum install` (puedes seguirlo con `docker logs -f sim-ec2-al2` hasta ver `Server listening on 0.0.0.0 port 22`).
-  2. Comprueba el servidor web con `curl.exe http://localhost:8080`: debe responder `<h1>Hello World from <ID_CONTENEDOR></h1>` (por ejemplo, `<h1>Hello World from 4b51adbab87f</h1>`).
+**Verification:** After package installation completed, querying the exposed HTTP endpoint confirmed Apache was serving the dynamic hostname page generated by `user-data.sh`:
+
+```powershell
+PS C:\aws-labs\ec2-lab> curl.exe http://localhost:8080
+<h1>Hello World from 4b51adbab87f</h1>
+```
 
 ---
 
-## Paso 4: Conectarse por SSH (Método A: PowerShell con `.pem`)
+## Step 4: SSH Connection & Validation via PowerShell (`.pem`)
 
-Conecta usando el cliente OpenSSH integrado en Windows apuntando a IPv4 (`127.0.0.1` o flag `-4`) para evitar bloqueos con la resolución IPv6 (`::1`) de `localhost`:
+Connecting via OpenSSH using IPv4 (`-4` / `127.0.0.1`) avoided IPv6 (`::1`) resolution delays on Windows `localhost`:
 
 ```powershell
 ssh -4 -i EC2Tutorial.pem -p 2222 ec2-user@127.0.0.1
 ```
 
-**Salida de validación dentro de la instancia:**
+**Session Validation Output:**
 ```text
 [ec2-user@4b51adbab87f ~]$ whoami
 ec2-user
@@ -162,10 +182,10 @@ logout
 Connection to localhost closed.
 ```
 
-### Troubleshooting Paso 4: `REMOTE HOST IDENTIFICATION HAS CHANGED!`
-Si destruyes y vuelves a crear el contenedor `sim-ec2-al2`, `ssh-keygen -A` genera una clave de host nueva y Windows bloquea la conexión por discrepancia con `known_hosts`.
+### Troubleshooting: Host Key Verification Failure on Container Recreation
+Recreating `sim-ec2-al2` regenerates the container's SSH host keys via `ssh-keygen -A`, triggering a `REMOTE HOST IDENTIFICATION HAS CHANGED!` warning in Windows OpenSSH.
 
-**Solución:** Limpia la entrada antigua antes de volver a conectar:
+**Resolution:** Remove stale host entries from `known_hosts` before reconnecting:
 ```powershell
 ssh-keygen -R "[localhost]:2222"
 ssh-keygen -R "[127.0.0.1]:2222"
@@ -173,42 +193,69 @@ ssh-keygen -R "[127.0.0.1]:2222"
 
 ---
 
-## Paso 5: Convertir `.pem` a `.ppk` y conectarse con PuTTY (Método B)
+## Step 5: Key Conversion (`.ppk`) & SSH Access via PuTTY
 
-Para practicar el flujo clásico de Windows con PuTTY:
+To validate legacy Windows SSH workflows, the private key was converted and tested in PuTTY:
 
-1. **Convertir clave con PuTTYgen:**
-   - Abre **PuTTYgen**.
-   - Haz clic en **Load**, cambia el filtro inferior derecho de `*.ppk` a **All Files (*.*)** y selecciona `C:\aws-labs\ec2-lab\EC2Tutorial.pem`.
-   - Pulsa **Aceptar** en el aviso de importación exitosa.
-   - Haz clic en **Save private key** (pulsa **Sí** para guardar sin passphrase en este laboratorio) y guárdalo como `EC2Tutorial.ppk` en la misma carpeta.
+1. **Key Conversion (`PuTTYgen`):**
+   - Loaded `C:\aws-labs\ec2-lab\EC2Tutorial.pem` using the **All Files (*.*)** filter.
+   - Exported the converted private key as `C:\aws-labs\ec2-lab\EC2Tutorial.ppk`.
+2. **Session Configuration (`PuTTY`):**
+   - Configured **Host Name:** `ec2-user@127.0.0.1`, **Port:** `2222`, **Connection type:** `SSH`.
+   - Attached `EC2Tutorial.ppk` under **Connection > SSH > Auth** (*Private key file for authentication*).
+   - Saved the profile as `LocalStack-EC2` and established the session.
 
-2. **Configurar y abrir sesión en PuTTY:**
-   - Abre **PuTTY**.
-   - En **Session**:
-     - **Host Name (or IP address):** `ec2-user@127.0.0.1`
-     - **Port:** `2222`
-     - **Connection type:** `SSH`
-   - En el panel izquierdo despliega **Connection > SSH > Auth > Credentials**, pulsa **Browse** en *Private key file for authentication* y selecciona `EC2Tutorial.ppk`.
-   - Vuelve arriba a **Session**, escribe `LocalStack-EC2` en *Saved Sessions*, haz clic en **Save** y luego en **Open**.
-   - Acepta la alerta de clave de host pulsando **Accept**.
+**Verification:** Authenticated automatically as `ec2-user` using `imported-openssh-key` without a password prompt, confirming `whoami` and `httpd` package status inside the PuTTY terminal:
 
-* **Verificación:** Se abrirá la terminal de PuTTY autenticada directamente como `ec2-user` sin pedir contraseña.
+![PuTTY SSH Session Verification](C:\aws-labs\ec2-lab/putty_connection_success.png)
 
 ---
 
-## Paso 6: Limpieza del laboratorio al terminar
+## Step 6: Lab Environment Teardown
 
-Cuando acabes las pruebas, destruye el contenedor y limpia los recursos en LocalStack:
+Upon completing verification, the Docker container and simulated AWS resources in LocalStack were destroyed:
 
 ```powershell
-# 1. Eliminar contenedor Docker
+# 1. Remove the Amazon Linux 2 Docker container
 docker rm -f sim-ec2-al2
 
-# 2. Limpiar recursos en LocalStack
+# 2. Terminate and delete LocalStack EC2 resources
 awslocal ec2 terminate-instances --instance-ids $instanceId
 awslocal ec2 delete-security-group --group-id $sgId
 awslocal ec2 delete-key-pair --key-name EC2Tutorial
 ```
 
-* **Verificación:** Ejecuta `docker ps -a` para confirmar que no queda ningún contenedor residual (`sim-ec2-al2`).
+**Teardown Output:**
+```text
+PS C:\aws-labs\ec2-lab> docker rm -f sim-ec2-al2
+sim-ec2-al2
+
+PS C:\aws-labs\ec2-lab> awslocal ec2 terminate-instances --instance-ids $instanceId
+{
+    "TerminatingInstances": [
+        {
+            "InstanceId": "i-e6832f56312ebbf3e",
+            "CurrentState": {
+                "Code": 32,
+                "Name": "shutting-down"
+            },
+            "PreviousState": {
+                "Code": 16,
+                "Name": "running"
+            }
+        }
+    ]
+}
+
+PS C:\aws-labs\ec2-lab> awslocal ec2 delete-security-group --group-id $sgId
+{
+    "Return": true,
+    "GroupId": "sg-efeee42156dc4d446"
+}
+
+PS C:\aws-labs\ec2-lab> awslocal ec2 delete-key-pair --key-name EC2Tutorial
+{
+    "Return": true,
+    "KeyPairId": "key-dd6802369ec475582"
+}
+```
