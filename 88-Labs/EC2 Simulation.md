@@ -25,6 +25,11 @@ cd C:\aws-labs\ec2-lab
 # 1. Crear el Key Pair en LocalStack y guardar la clave privada (.pem)
 awslocal ec2 create-key-pair --key-name EC2Tutorial --query 'KeyMaterial' --output text | Out-File -Encoding ascii -FilePath EC2Tutorial.pem
 
+#Corrección para la extracción y permisos ante un error como el siguiente:
+PS C:\aws-labs\ec2-lab> awslocal ec2 create-key-pair --key-name EC2Tutorial --query 'KeyMaterial' --output text | Out-File -Encoding ascii -FilePath EC2Tutorial.pem PS C:\aws-labs\ec2-lab> ls Directorio: C:\aws-labs\ec2-lab Mode LastWriteTime Length Name ---- ------------- ------ ---- -a---- 06/12/2026 18:57 1704 EC2Tutorial.pem PS C:\aws-labs\ec2-lab> ssh-keygen -y -f EC2Tutorial.pem > EC2Tutorial.pub Bad permissions. Try removing permissions for user: BUILTIN\\Usuarios (S-1-5-32-545) on file C:/aws-labs/ec2-lab/EC2Tutorial.pem. @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@ @ WARNING: UNPROTECTED PRIVATE KEY FILE! @ @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@ Permissions for 'EC2Tutorial.pem' are too open. It is required that your private key files are NOT accessible by others. This private key will be ignored. Load key "EC2Tutorial.pem": bad permissions PS C:\aws-labs\ec2-lab>
+
+#Comando para solu
+
 # 2. Extraer la clave pública (.pub) para inyectarla en el contenedor Linux
 ssh-keygen -y -f EC2Tutorial.pem > EC2Tutorial.pub
 ```
